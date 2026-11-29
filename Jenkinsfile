@@ -1,4 +1,6 @@
 
+@Library('petclinic-shared') _
+
 pipeline {
 
     parameters {
@@ -38,6 +40,14 @@ pipeline {
             steps {
                 git branch: 'main',
                     url: 'https://github.com/Tamilselvan2026/spring-petclinic.git'
+            }
+        }
+
+        stage('Shared Library Test') {
+            steps {
+                script {
+                    printBuildInfo()
+                }
             }
         }
 
@@ -105,8 +115,10 @@ pipeline {
 
         stage('Archive Artifact') {
             steps {
-                archiveArtifacts artifacts: 'target/*.jar',
+                archiveArtifacts(
+                    artifacts: 'target/*.jar',
                     fingerprint: true
+                )
             }
         }
 
@@ -150,9 +162,7 @@ pipeline {
                             --password-stdin
 
                         docker push ${DOCKER_IMAGE}:${APP_VERSION}
-
                         docker push ${DOCKER_IMAGE}:${BUILD_NUMBER}
-
                         docker push ${DOCKER_IMAGE}:latest
 
                         docker logout
@@ -271,7 +281,7 @@ pipeline {
                                     --restart unless-stopped \
                                     "$OLD_IMAGE"
 
-                                echo "Rollback completed!"
+                                echo "Rollback container started."
                                 docker ps
 
                             else
