@@ -173,6 +173,33 @@ pipeline {
             }
         }
 
+        // NEW STAGE: MANUAL DEPLOYMENT APPROVAL
+
+        stage('Deployment Approval') {
+
+            when {
+                expression {
+                    params.DEPLOY == true
+                }
+            }
+
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+
+                    input(
+                        message: """Approve deployment?
+
+Docker Image: ${env.DOCKER_IMAGE}:${params.APP_VERSION}
+Environment: ${params.DEPLOY_ENV}
+Deployment Server: ${env.DEPLOY_SERVER}
+Build Number: ${env.BUILD_NUMBER}""",
+
+                        ok: 'Approve Deployment'
+                    )
+                }
+            }
+        }
+
         stage('Deploy to EC2') {
 
             when {
