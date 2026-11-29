@@ -78,6 +78,8 @@ pipeline {
         stage('Docker Build') {
             steps {
                 sh '''
+                    set -e
+
                     echo "Building PetClinic Docker Image"
 
                     docker build -t petclinic:${BUILD_NUMBER} .
@@ -90,6 +92,8 @@ pipeline {
 
                     docker tag petclinic:${BUILD_NUMBER} \
                         tamilselvan2803/petclinic:latest
+
+                    echo "Docker images built successfully"
                 '''
             }
         }
@@ -104,6 +108,8 @@ pipeline {
                     )
                 ]) {
                     sh '''
+                        set -e
+
                         echo "$DOCKER_PASS" | docker login \
                             --username "$DOCKER_USER" \
                             --password-stdin
@@ -115,6 +121,8 @@ pipeline {
                         docker push tamilselvan2803/petclinic:latest
 
                         docker logout
+
+                        echo "Docker images pushed successfully"
                     '''
                 }
             }
@@ -129,6 +137,9 @@ pipeline {
             }
 
             steps {
+                echo "Deployment Environment: ${params.DEPLOY_ENV}"
+                echo "Application Version: ${params.APP_VERSION}"
+
                 withCredentials([
                     sshUserPrivateKey(
                         credentialsId: 'deployment-ssh-key',
