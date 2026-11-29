@@ -25,12 +25,44 @@ pipeline {
         label 'linux-agent'
     }
 
+    environment {
+        DOCKER_IMAGE = 'tamilselvan2803/petclinic'
+        DEPLOY_SERVER = '172.31.39.2'
+        APP_PORT = '8080'
+        SONAR_PROJECT = 'petclinic'
+    }
+
     stages {
 
         stage('Checkout') {
             steps {
                 git branch: 'main',
                     url: 'https://github.com/Tamilselvan2026/spring-petclinic.git'
+            }
+        }
+
+        stage('Environment Information') {
+            steps {
+                sh '''
+                    echo "================================"
+                    echo "Jenkins Environment Information"
+                    echo "================================"
+
+                    echo "Job Name: $JOB_NAME"
+                    echo "Build Number: $BUILD_NUMBER"
+                    echo "Build ID: $BUILD_ID"
+                    echo "Workspace: $WORKSPACE"
+                    echo "Git Commit: $GIT_COMMIT"
+
+                    echo "Docker Image: $DOCKER_IMAGE"
+                    echo "Deployment Server: $DEPLOY_SERVER"
+                    echo "Application Port: $APP_PORT"
+                    echo "Sonar Project: $SONAR_PROJECT"
+
+                    echo "Application Version: $APP_VERSION"
+                    echo "Deployment Environment: $DEPLOY_ENV"
+                    echo "Deployment Enabled: $DEPLOY"
+                '''
             }
         }
 
@@ -55,7 +87,10 @@ pipeline {
         stage('SonarQube Analysis') {
             steps {
                 withSonarQubeEnv('MySonarQube') {
-                    sh './mvnw -B org.sonarsource.scanner.maven:sonar-maven-plugin:5.8.0.7211:sonar -Dsonar.projectKey=petclinic'
+                    sh '''
+                        ./mvnw -B org.sonarsource.scanner.maven:sonar-maven-plugin:5.8.0.7211:sonar \
+                        -Dsonar.projectKey="$SONAR_PROJECT"
+                    '''
                 }
             }
         }
@@ -85,13 +120,13 @@ pipeline {
                     docker build -t petclinic:${BUILD_NUMBER} .
 
                     docker tag petclinic:${BUILD_NUMBER} \
-                        tamilselvan2803/petclinic:${APP_VERSION}
+                        ${DOCKER_IMAGE}:${APP_VERSION}
 
                     docker tag petclinic:${BUILD_NUMBER} \
-                        tamilselvan2803/petclinic:${BUILD_NUMBER}
+                        ${DOCKER_IMAGE}:${BUILD_NUMBER}
 
                     docker tag petclinic:${BUILD_NUMBER} \
-                        tamilselvan2803/petclinic:latest
+                        ${DOCKER_IMAGE}:latest
 
                     echo "Docker images built successfully"
                 '''
@@ -114,11 +149,11 @@ pipeline {
                             --username "$DOCKER_USER" \
                             --password-stdin
 
-                        docker push tamilselvan2803/petclinic:${APP_VERSION}
+                        docker push ${DOCKER_IMAGE}:${APP_VERSION}
 
-                        docker push tamilselvan2803/petclinic:${BUILD_NUMBER}
+                        docker push ${DOCKER_IMAGE}:${BUILD_NUMBER}
 
-                        docker push tamilselvan2803/petclinic:latest
+                        docker push ${DOCKER_IMAGE}:latest
 
                         docker logout
 
@@ -150,12 +185,12 @@ pipeline {
                     sh '''
                         ssh -i "$SSH_KEY" \
                             -o StrictHostKeyChecking=no \
-                            "$SSH_USER@172.31.39.2" \
-                            "APP_VERSION=$APP_VERSION bash -s" <<'REMOTE'
+                            "$SSH_USER@$DEPLOY_SERVER" \
+                            "APP_VERSION=$APP_VERSION DOCKER_IMAGE=$DOCKER_IMAGE APP_PORT=$APP_PORT bash -s" <<'REMOTE'
 
                         set -e
 
-                        IMAGE="tamilselvan2803/petclinic:$APP_VERSION"
+                        IMAGE="$DOCKER_IMAGE:$APP_VERSION"
 
                         echo "================================"
                         echo "Getting currently deployed image"
@@ -185,7 +220,7 @@ pipeline {
 
                         docker run -d \
                             --name petclinic \
-                            -p 8080:8080 \
+                            -p "$APP_PORT:8080" \
                             --restart unless-stopped \
                             "$IMAGE"
 
@@ -197,7 +232,7 @@ pipeline {
 
                         for i in {1..30}; do
 
-                            if curl -fsS http://localhost:8080/ >/dev/null; then
+                            if curl -fsS "http://localhost:$APP_PORT/" >/dev/null; then
                                 HEALTHY=true
                                 echo "Application is healthy!"
                                 break
@@ -214,9 +249,7 @@ pipeline {
                         if [ "$HEALTHY" = true ]; then
 
                             echo "Deployment successful!"
-
                             docker ps
-
                             exit 0
 
                         else
@@ -234,12 +267,11 @@ pipeline {
 
                                 docker run -d \
                                     --name petclinic \
-                                    -p 8080:8080 \
+                                    -p "$APP_PORT:8080" \
                                     --restart unless-stopped \
                                     "$OLD_IMAGE"
 
                                 echo "Rollback completed!"
-
                                 docker ps
 
                             else
