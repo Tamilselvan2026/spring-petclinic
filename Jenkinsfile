@@ -1,0 +1,224 @@
+pipeline {
+    agent {
+        label 'linux-agent'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                git branch: 'main',
+                    url: 'https://github.com/Tamilselvan2026/spring-petclinic.git'
+            }
+        }
+
+        stage('Compile') {
+            steps {
+                sh './mvnw -B clean compile'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh './mvnw -B test'
+            }
+        }
+
+        stage('Package') {
+            steps {
+                sh './mvnw -B package -DskipTests'
+            }
+        }
+
+        stage('SonarQube Analysis') {
+            steps {
+                withSonarQubeEnv('MySonarQube') {
+                    sh './mvnw -B org.sonarsource.scanner.maven:sonar-maven-plugin:5.8.0.7211:sonar -Dsonar.projectKey=petclinic'
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Archive Artifact') {
+            steps {
+                archiveArtifacts artifacts: 'target/*.jar',
+                    fingerprint: true
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                sh '''
+                    docker build -t petclinic:${BUILD_NUMBER} .
+
+                    docker tag petclinic:${BUILD_NUMBER} \
+                        tamilselvan2803/petclinic:${BUILD_NUMBER}
+
+                    docker tag petclinic:${BUILD_NUMBER} \
+                        tamilselvan2803/petclinic:latest
+                '''
+            }
+        }
+
+        stage('Docker Push') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-creds',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKER_PASS" | docker login \
+                            --username "$DOCKER_USER" \
+                            --password-stdin
+
+                        docker push tamilselvan2803/petclinic:${BUILD_NUMBER}
+
+                        docker push tamilselvan2803/petclinic:latest
+
+                        docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'deployment-ssh-key',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+                    sh '''
+                        ssh -i "$SSH_KEY" \
+                            -o StrictHostKeyChecking=no \
+                            "$SSH_USER@172.31.39.2" \
+                            "BUILD_NUMBER=$BUILD_NUMBER bash -s" <<'REMOTE'
+
+                        set -e
+
+                        IMAGE="tamilselvan2803/petclinic:\$BUILD_NUMBER"
+
+                        echo "================================"
+                        echo "Getting currently deployed image"
+                        echo "================================"
+
+                        OLD_IMAGE=\$(docker inspect petclinic \
+                            --format='{{.Image}}' 2>/dev/null || true)
+
+                        echo "Previous image: \$OLD_IMAGE"
+                        echo "New image: \$IMAGE"
+
+                        echo "================================"
+                        echo "Pulling new Docker image"
+                        echo "================================"
+
+                        docker pull "\$IMAGE"
+
+                        echo "================================"
+                        echo "Stopping old container"
+                        echo "================================"
+
+                        docker rm -f petclinic 2>/dev/null || true
+
+                        echo "================================"
+                        echo "Starting new container"
+                        echo "================================"
+
+                        docker run -d \
+                            --name petclinic \
+                            -p 8080:8080 \
+                            --restart unless-stopped \
+                            "\$IMAGE"
+
+                        echo "================================"
+                        echo "Health Check"
+                        echo "================================"
+
+                        HEALTHY=false
+
+                        for i in {1..30}; do
+
+                            if curl -fsS http://localhost:8080/ >/dev/null; then
+                                HEALTHY=true
+                                echo "Application is healthy!"
+                                break
+                            fi
+
+                            echo "Waiting for application..."
+                            echo "Attempt \$i/30"
+
+                            sleep 5
+                        done
+
+                        echo "================================"
+
+                        if [ "\$HEALTHY" = true ]; then
+
+                            echo "Deployment successful!"
+
+                            docker ps
+
+                            exit 0
+
+                        else
+
+                            echo "Health check failed!"
+                            echo "================================"
+                            echo "Starting rollback"
+                            echo "================================"
+
+                            docker rm -f petclinic 2>/dev/null || true
+
+                            if [ -n "\$OLD_IMAGE" ]; then
+
+                                echo "Starting previous version..."
+
+                                docker run -d \
+                                    --name petclinic \
+                                    -p 8080:8080 \
+                                    --restart unless-stopped \
+                                    "\$OLD_IMAGE"
+
+                                echo "Rollback completed!"
+
+                                docker ps
+
+                            else
+
+                                echo "No previous image available!"
+
+                            fi
+
+                            exit 1
+
+                        fi
+
+REMOTE
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CI/CD pipeline completed successfully! PetClinic deployed and health check passed.'
+        }
+
+        failure {
+            echo 'Pipeline failed! Check the console output. If deployment failed, rollback was attempted.'
+        }
+    }
+}
