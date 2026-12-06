@@ -356,6 +356,8 @@ Build Number: ${env.BUILD_NUMBER}""",
             }
         }
 
+    }
+
     post {
         success {
             emailext(
