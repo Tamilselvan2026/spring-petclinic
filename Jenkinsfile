@@ -1,4 +1,3 @@
-
 @Library('petclinic-shared') _
 
 pipeline {
@@ -227,23 +226,69 @@ Build Number: ${env.BUILD_NUMBER}""",
 
                         set -e
 
-                        IMAGE="$DOCKER_IMAGE:$APP_VERSION"
+                        STATE_FILE="/opt/petclinic/previous_version"
+                        NEW_IMAGE="$DOCKER_IMAGE:$APP_VERSION"
 
                         echo "================================"
-                        echo "Getting currently deployed image"
+                        echo "Reading previous deployment"
                         echo "================================"
 
                         OLD_IMAGE=$(docker inspect petclinic \
-                            --format='{{.Image}}' 2>/dev/null || true)
+                            --format '{{.Config.Image}}' 2>/dev/null || true)
 
-                        echo "Previous image: $OLD_IMAGE"
-                        echo "New image: $IMAGE"
+                        if [ -z "$OLD_IMAGE" ] && [ -f "$STATE_FILE" ]; then
+                            OLD_IMAGE=$(cat "$STATE_FILE")
+                        fi
+
+                        echo "Previous image: ${OLD_IMAGE:-none}"
+                        echo "New image: $NEW_IMAGE"
 
                         echo "================================"
                         echo "Pulling new Docker image"
                         echo "================================"
 
-                        docker pull "$IMAGE"
+                        # Pull before stopping the running container.
+                        docker pull "$NEW_IMAGE"
+
+                        rollback() {
+                            echo "================================"
+                            echo "Starting automatic rollback"
+                            echo "================================"
+
+                            docker rm -f petclinic >/dev/null 2>&1 || true
+
+                            if [ -z "$OLD_IMAGE" ]; then
+                                echo "No previous image is available."
+                                return 1
+                            fi
+
+                            echo "Restoring previous image: $OLD_IMAGE"
+
+                            if ! docker run -d \
+                                --name petclinic \
+                                -p "$APP_PORT:8080" \
+                                --restart unless-stopped \
+                                "$OLD_IMAGE"; then
+                                echo "Could not start the previous container."
+                                return 1
+                            fi
+
+                            for i in {1..30}; do
+                                if curl -fsS "http://localhost:$APP_PORT/" >/dev/null; then
+                                    echo "Rollback successful. Previous application is healthy."
+                                    echo "$OLD_IMAGE" > "$STATE_FILE"
+                                    docker ps
+                                    return 0
+                                fi
+
+                                echo "Waiting for rollback... Attempt $i/30"
+                                sleep 5
+                            done
+
+                            echo "CRITICAL: Previous application failed its health check."
+                            docker logs petclinic || true
+                            return 1
+                        }
 
                         echo "================================"
                         echo "Stopping old container"
@@ -255,78 +300,62 @@ Build Number: ${env.BUILD_NUMBER}""",
                         echo "Starting new container"
                         echo "================================"
 
-                        docker run -d \
+                        if ! docker run -d \
                             --name petclinic \
                             -p "$APP_PORT:8080" \
                             --restart unless-stopped \
-                            "$IMAGE"
+                            "$NEW_IMAGE"; then
+
+                            echo "New container failed to start."
+                            rollback
+                            exit 1
+                        fi
 
                         echo "================================"
-                        echo "Health Check"
+                        echo "Checking new application health"
                         echo "================================"
 
                         HEALTHY=false
 
                         for i in {1..30}; do
-
                             if curl -fsS "http://localhost:$APP_PORT/" >/dev/null; then
                                 HEALTHY=true
-                                echo "Application is healthy!"
+                                echo "New application is healthy!"
                                 break
                             fi
 
-                            echo "Waiting for application..."
-                            echo "Attempt $i/30"
-
+                            echo "Waiting for application... Attempt $i/30"
                             sleep 5
                         done
 
-                        echo "================================"
-
                         if [ "$HEALTHY" = true ]; then
+                            echo "================================"
+                            echo "Deployment successful"
+                            echo "================================"
 
-                            echo "Deployment successful!"
+                            echo "$NEW_IMAGE" > "$STATE_FILE"
+                            echo "Recorded deployed version:"
+                            cat "$STATE_FILE"
                             docker ps
                             exit 0
-
-                        else
-
-                            echo "Health check failed!"
-                            echo "================================"
-                            echo "Starting rollback"
-                            echo "================================"
-
-                            docker rm -f petclinic 2>/dev/null || true
-
-                            if [ -n "$OLD_IMAGE" ]; then
-
-                                echo "Starting previous version..."
-
-                                docker run -d \
-                                    --name petclinic \
-                                    -p "$APP_PORT:8080" \
-                                    --restart unless-stopped \
-                                    "$OLD_IMAGE"
-
-                                echo "Rollback container started."
-                                docker ps
-
-                            else
-
-                                echo "No previous image available!"
-
-                            fi
-
-                            exit 1
-
                         fi
 
-REMOTE
+                        echo "New deployment failed its health check."
+                        docker logs petclinic || true
+
+                        if rollback; then
+                            echo "Previous version restored successfully."
+                        else
+                            echo "Automatic rollback failed. Manual investigation required."
+                        fi
+
+                        exit 1
+
+                        REMOTE
                     '''
                 }
             }
         }
-    }
 
     post {
         success {
