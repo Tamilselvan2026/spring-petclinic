@@ -272,8 +272,8 @@ Build Number: ${env.BUILD_NUMBER}""",
                                 echo "Could not start the previous container."
                                 return 1
                             fi
-                            for i in {1..3}; do
-                                if curl -fsS "http://localhost:$APP_PORT/rollback-test-invalid-path" >/dev/null; then
+                            for i in {1..30}; do
+                                if curl -fsS "http://localhost:$APP_PORT/" >/dev/null; then
                                     echo "Rollback successful. Previous application is healthy."
                                     echo "$OLD_IMAGE" > "$STATE_FILE"
                                     docker ps
@@ -316,14 +316,14 @@ Build Number: ${env.BUILD_NUMBER}""",
 
                         HEALTHY=false
 
-                        for i in {1..30}; do
-                            if curl -fsS "http://localhost:$APP_PORT/" >/dev/null; then
+                        for i in {1..3}; do
+                            if curl -fsS "http://localhost:$APP_PORT/rollback-test-invalid-path" >/dev/null; then
                                 HEALTHY=true
                                 echo "New application is healthy!"
                                 break
                             fi
 
-                            echo "Waiting for application... Attempt $i/30"
+                            echo "Waiting for application... Attempt $i/3"
                             sleep 5
                         done
 
